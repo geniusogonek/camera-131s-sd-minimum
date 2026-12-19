@@ -1,0 +1,193 @@
+#!/bin/sh
+# MEARI 131-S / Ivideon 131-S — neofetch style system info
+
+E=$(printf '\033')
+X="${E}[0m"
+BL="${E}[1;94m"
+C="${E}[1;36m"
+G="${E}[1;32m"
+Y="${E}[1;33m"
+W="${E}[1;37m"
+D="${E}[0;90m"
+BC="${E}[1;96m"
+BG="${E}[1;92m"
+WH="${E}[1;37m"
+
+# Colorize the Meari emblem: '#' = teal body, '@' = white lens lines
+paint_icon() {
+	printf '%s' "$1" | awk -v tc="$C" -v wh="$WH" -v rs="$X" '
+		{
+			n = length($0); cur = ""; out = ""
+			for (i = 1; i <= n; i++) {
+				c = substr($0, i, 1)
+				if (c == "#") want = tc
+				else if (c == "@") want = wh
+				else want = rs
+				if (want != cur) { out = out want; cur = want }
+				out = out c
+			}
+			printf "%s%s", out, rs
+		}'
+}
+
+bar() {
+	awk -v p="$1" -v n="${2:-10}" 'BEGIN {
+		if (p < 0) p = 0
+		if (p > 100) p = 100
+		f = int(p * n / 100 + 0.5)
+		if (f > n) f = n
+		s = ""
+		for (i = 0; i < n; i++) s = s (i < f ? "█" : "░")
+		printf "%s", s
+	}'
+}
+
+# Model / sensor / serial from kernel cmdline
+MODEL=$(awk '{for(i=1;i<=NF;i++){if($i~/^model_name=/){sub(/^model_name=/,"",$i);m=$i} if($i~/^sensor=/){sub(/^sensor=/,"",$i);s=$i} if($i~/^pro_no=/){sub(/^pro_no=/,"",$i);p=$i}} printf "%s|%s|%s",m,s,p}' /proc/cmdline)
+MODEL_NAME=${MODEL%%|*}
+_r=${MODEL#*|}
+SENSOR=${_r%%|*}
+SERIAL=${_r#*|}
+
+# Firmware
+FW_RAW=$(cat /opt/pps/app/configfiles/version 2>/dev/null)
+FW=$(printf '%s' "$FW_RAW" | awk -F- 'NF>=4 {split($4,a,"."); printf "%s.%s.%s (%s)", a[1], a[2], a[3], $2}')
+[ -z "$FW" ] && FW="unknown"
+
+# Kernel
+KERNEL=$(awk '{v=$3; sub(/__.*/,"",v); print v "-isvp"}' /proc/version)
+
+# Uptime
+UPTIME=$(awk '{t=int($1); d=int(t/86400); h=int((t%86400)/3600); m=int((t%3600)/60); if(d>0) printf "%dd %dh %dm", d,h,m; else if(h>0) printf "%dh %dm", h,m; else printf "%dm", m}' /proc/uptime)
+
+# Load average
+LOAD=$(awk '{printf "%s %s %s", $1, $2, $3}' /proc/loadavg)
+
+# RAM
+RAM_TOTAL=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
+RAM_FREE=$(awk '/^MemFree:/ {print $2}' /proc/meminfo)
+RAM_BUFF=$(awk '/^Buffers:/ {print $2}' /proc/meminfo)
+RAM_CACHED=$(awk '/^Cached:/ {print $2}' /proc/meminfo)
+RAM_USED=$(( (RAM_TOTAL - RAM_FREE - RAM_BUFF - RAM_CACHED) / 1024 ))
+[ "$RAM_USED" -lt 0 ] && RAM_USED=0
+RAM_TOT=$(( (RAM_TOTAL + 512) / 1024 ))
+[ "$RAM_TOT" -lt 1 ] && RAM_TOT=1
+RAM_PCT=$(( RAM_USED * 100 / RAM_TOT ))
+RAM_BAR=$(bar "$RAM_PCT" 10)
+
+# SD card
+set -- $(df -k /mnt/mmc01 2>/dev/null | awk 'NR==2 {print $2, $3, $4}')
+SD_TOTAL=${1:-0}
+SD_FREE=${3:-0}
+if [ "$SD_TOTAL" -gt 0 ]; then
+	SD_FREE_PCT=$(( SD_FREE * 100 / SD_TOTAL ))
+	SD_FREE_H=$(awk -v k="$SD_FREE" 'BEGIN {printf "%.1fG", k/1048576}')
+else
+	SD_FREE_PCT=0
+	SD_FREE_H="--"
+fi
+SD_BAR=$(bar "$SD_FREE_PCT" 10)
+
+# Wi-Fi (SSID, quality, signal)
+IW=$(iwconfig wlan0 2>/dev/null)
+if [ -n "$IW" ]; then
+	WIFI=$(printf '%s\n' "$IW" | awk '
+		/ESSID:/ { for(i=1;i<=NF;i++) if($i ~ /^ESSID:/){ s=$i; sub(/^ESSID:/,"",s); gsub(/"/,"",s); ssid=s } }
+		/Link Quality=/ {
+			for(i=1;i<=NF;i++){
+				if($i ~ /^Quality=/){ split($i,a,"="); split(a[2],b,"/"); q=b[1]; m=b[2] }
+				if($i ~ /^level=/){ split($i,c,"="); lvl=c[2] }
+			}
+		}
+		END {
+			if (m+0 > 0) p=int(q*100/m+0.5); else p=int(q)
+			if (p > 100) p=100
+			if (p < 0) p=0
+			if (ssid == "") ssid="hidden"
+			if (lvl == "") lvl="?"
+			printf "%s|%d|%s", ssid, p, lvl
+		}')
+	SSID=${WIFI%%|*}
+	_r=${WIFI#*|}
+	WIFI_PCT=${_r%%|*}
+	WIFI_LVL=${_r#*|}
+else
+	SSID="n/a"
+	WIFI_PCT=0
+	WIFI_LVL="?"
+fi
+WIFI_BAR=$(bar "$WIFI_PCT" 10)
+
+# IP address
+IP=$(ifconfig wlan0 2>/dev/null | awk '/inet addr:/ {sub("addr:","",$2); print $2}')
+[ -z "$IP" ] && IP="not connected"
+
+# Right column
+I1="${G}root${W}@${C}meari${X}"
+I2="${D}──────────────────────────────${X}"
+I3="  ${C}OS${X}       ${W}Meari Linux${X}"
+I4="  ${C}Host${X}     ${W}Ivideon 131-S${X}"
+I5="  ${C}Model${X}    ${W}${MODEL_NAME} · ${SENSOR}${X}"
+I6="  ${C}Kernel${X}   ${W}${KERNEL}${X}"
+I7="  ${C}CPU${X}      ${W}XBurst MIPS32r1${X}"
+I8="  ${C}Firmware${X} ${Y}${FW}${X}"
+I9="  ${C}Serial${X}   ${W}${SERIAL}${X}"
+I10="  ${C}Uptime${X}   ${G}${UPTIME}${X}"
+I11="  ${C}Load${X}     ${W}${LOAD}${X}"
+I12="  ${C}RAM${X}      ${G}${RAM_BAR}${X} ${W}${RAM_USED}/${RAM_TOT} MB${X}"
+I13="  ${C}SD${X}       ${G}${SD_BAR}${X} ${W}${SD_FREE_H} free${X}"
+I14="  ${C}IP${X}       ${G}${IP}${X}"
+I15="  ${C}Wi-Fi${X}    ${G}${SSID}${X}"
+I16="  ${C}Signal${X}   ${G}${WIFI_BAR}${X} ${W}${WIFI_PCT}% (${WIFI_LVL}dBm)${X}"
+
+# Left column: Meari emblem + wordmark, padded to 40 columns
+IC1='           ##################           '
+IC2='          ######@@@@@@@@######          '
+IC3='         #####@@@######@@@#####         '
+IC4='         ###@@###@@@@@@###@@###         '
+IC5='         ##@@##@@##@@@#@@##@@##         '
+IC6='         ##@@##@@####@#@@##@@##         '
+IC7='         ##@@##@@######@@##@@##         '
+IC8='         ###@@###@@@@@@###@@###         '
+IC9='         #####@@@###@##@@@#####         '
+IC10='          ######@@@@@##@######          '
+IC11='           ##################           '
+
+L1=$(paint_icon "$IC1")
+L2=$(paint_icon "$IC2")
+L3=$(paint_icon "$IC3")
+L4=$(paint_icon "$IC4")
+L5=$(paint_icon "$IC5")
+L6=$(paint_icon "$IC6")
+L7=$(paint_icon "$IC7")
+L8=$(paint_icon "$IC8")
+L9=$(paint_icon "$IC9")
+L10=$(paint_icon "$IC10")
+L11=$(paint_icon "$IC11")
+L12='                                        '
+L13="${BL}"'@@   @@  @@@@@@    @@@    @@@@@@  @@@@@ '"${X}"
+L14="${BC}"'@@@ @@@  @@       @@ @@   @@  @@    @   '"${X}"
+L15="${C}"'## # ##  ##      ##   ##  ######    #   '"${X}"
+L16="${G}"'##   ##  ##      #######  ## ##     #   '"${X}"
+L17="${BG}"'##   ##  ######  ##   ##  ##  ##  ##### '"${X}"
+
+PE="${E}[0;31m██${X} ${E}[0;32m██${X} ${E}[0;33m██${X} ${E}[0;34m██${X} ${E}[0;35m██${X} ${E}[0;36m██${X} ${E}[0;37m██${X} ${E}[0;90m██${X}"
+I17="  ${C}Colors${X}   ${PE}"
+
+printf '%s %s\n' "$L1" "$I1"
+printf '%s %s\n' "$L2" "$I2"
+printf '%s %s\n' "$L3" "$I3"
+printf '%s %s\n' "$L4" "$I4"
+printf '%s %s\n' "$L5" "$I5"
+printf '%s %s\n' "$L6" "$I6"
+printf '%s %s\n' "$L7" "$I7"
+printf '%s %s\n' "$L8" "$I8"
+printf '%s %s\n' "$L9" "$I9"
+printf '%s %s\n' "$L10" "$I10"
+printf '%s %s\n' "$L11" "$I11"
+printf '%s %s\n' "$L12" "$I12"
+printf '%s %s\n' "$L13" "$I13"
+printf '%s %s\n' "$L14" "$I14"
+printf '%s %s\n' "$L15" "$I15"
+printf '%s %s\n' "$L16" "$I16"
+printf '%s %s\n' "$L17" "$I17"
